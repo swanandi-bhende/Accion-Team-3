@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any, Awaitable, Callable
@@ -21,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from chain.settings import load_local_env
 from market.metadata import TaskDetails
 
 from .service import Team3CService
@@ -68,9 +70,15 @@ def create_app(
                 await service.stop()
 
     app = FastAPI(title="Team 3C Agent Marketplace API", version="1.0", lifespan=lifespan)
+    load_local_env()
+    raw_origins = os.getenv(
+        "CORS_ALLOW_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    )
+    allow_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_origins=allow_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
