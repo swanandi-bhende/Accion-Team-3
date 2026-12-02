@@ -451,21 +451,25 @@ class Team3BExecutionDispatcher:
             "output_hash": execution.get("output_hash"),
         }
 
-        checks: list[tuple[str, str | None]] = []
+        checks: list[tuple[str, str | None, dict[str, Any]]] = []
 
         attestation = receipt.get("attestation") or {}
         if attestation:
             checks.append((
                 "tee_attestation",
                 json.dumps(attestation, separators=(",", ":")),
+                public_inputs,
             ))
 
         zkml = receipt.get("zkml_proof") or {}
         if zkml:
             proof = zkml.get("proof_bytes")
+            zkml_inputs = dict(zkml.get("public_inputs") or {})
+            zkml_inputs.update(public_inputs)
             checks.append((
                 "zkml_snark",
-                str(proof) if proof is not None else None,
+                json.dumps(zkml, separators=(",", ":")) if proof is not None else None,
+                zkml_inputs,
             ))
 
         if not checks:
@@ -475,7 +479,7 @@ class Team3BExecutionDispatcher:
 
         results = []
 
-        for proof_format, proof_bytes in checks:
+        for proof_format, proof_bytes, check_inputs in checks:
             if not proof_bytes:
                 raise Team3BError(
                     f"Receipt is missing {proof_format} proof bytes"
@@ -488,7 +492,7 @@ class Team3BExecutionDispatcher:
                     f"{self.config.verification_url.rstrip('/')}/verify",
                     json={
                         "proof_format": proof_format,
-                        "public_inputs": public_inputs,
+                        "public_inputs": check_inputs,
                         "proof_bytes": proof_bytes,
                     },
                 )

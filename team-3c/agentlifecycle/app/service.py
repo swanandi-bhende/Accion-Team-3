@@ -44,6 +44,7 @@ from runtime.runtime import AgentRuntime
 from wallet.local_wallet import EnvWalletManager, WalletConfigurationError
 from wp4.event_store import SQLiteEventStore
 from wp4.metrics import OutcomeMetrics
+from wp4.team3b import Team3BConfig, Team3BExecutionDispatcher
 
 logger = logging.getLogger("team3c.service")
 
@@ -163,15 +164,39 @@ class Team3CService:
         except (WalletConfigurationError, KeyError):
             return False
 
+    def _build_team3b_factory(self):
+        inference_url = os.getenv("TEAM3B_INFERENCE_URL", "").strip()
+        verification_url = os.getenv("TEAM3B_VERIFICATION_URL", "").strip()
+        if not inference_url or not verification_url:
+            return None
+        poll_interval = float(os.getenv("TEAM3B_POLL_INTERVAL_SECONDS", "5"))
+        job_timeout = min(float(os.getenv("TEAM3B_JOB_TIMEOUT_SECONDS", "150")), 150.0)
+        proof_policy = os.getenv("TEAM3B_PROOF_POLICY", "at_least_one").strip() or "at_least_one"
+
+        def factory(_agent_id: str, wallet: Any) -> Team3BExecutionDispatcher:
+            config = Team3BConfig(
+                inference_url=inference_url,
+                verification_url=verification_url,
+                wallet_address=wallet.address,
+                poll_interval_seconds=poll_interval,
+                job_timeout_seconds=job_timeout,
+                proof_policy=proof_policy,
+            )
+            return Team3BExecutionDispatcher(config, wallet, self.events)
+
+        return factory
+
     async def start(self) -> None:
         definitions = [d for d in await self.registry.list() if self._has_wallet(d.agent_id)]
         self.agent_ids = [d.agent_id for d in definitions]
         manifests = {d.agent_id: list(d.capability_manifest) for d in definitions}
         executor = LocalCapabilityExecutor(self.capabilities, self.details, manifests)
+        team3b_factory = self._build_team3b_factory()
         self.awards = AwardWatcher(
             client=self.client, index=self.index, wallets=self.wallets,
             agent_ids=self.agent_ids, event_store=self.events,
             details_store=self.details, executor=executor,
+            team3b_dispatcher_factory=team3b_factory,
         )
         self.settlement = SettlementWatcher(
             client=self.client, index=self.index, wallets=self.wallets,

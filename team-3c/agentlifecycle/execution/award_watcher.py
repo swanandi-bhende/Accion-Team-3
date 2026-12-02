@@ -15,8 +15,10 @@ Every step writes an event. Nothing is reported as done unless it happened.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Callable
 
 from chain.client import TeamAChainClient
 from chain.errors import ChainError
@@ -40,6 +42,7 @@ class AwardWatcher:
         event_store,
         details_store: SQLiteTaskDetailsStore,
         executor: TaskExecutor,
+        team3b_dispatcher_factory: Callable[[str, Any], Any] | None = None,
     ) -> None:
         self.client = client
         self.index = index
@@ -48,6 +51,7 @@ class AwardWatcher:
         self.event_store = event_store
         self.details_store = details_store
         self.executor = executor
+        self.team3b_dispatcher_factory = team3b_dispatcher_factory
         self._running: set[str] = set()
         self._funding_noted: set[str] = set()
 
@@ -121,6 +125,17 @@ class AwardWatcher:
                 return await self._fail(agent_id, task_id, "task details not found")
             if not required:
                 return await self._fail(agent_id, task_id, "no recorded decision for this task")
+
+            team3b_ctx = self._extract_team3b_context(details)
+            if team3b_ctx is not None and self.team3b_dispatcher_factory is not None:
+                return await self._execute_via_team3b(
+                    agent_id=agent_id,
+                    wallet=wallet,
+                    task_id=task_id,
+                    market_context=team3b_ctx,
+                    capabilities=required,
+                )
+
             outcome = await self.executor.execute(
                 agent_id=agent_id, worker_address=wallet.address, task_id=task_id,
                 required_capabilities=required, details=details,
@@ -138,6 +153,92 @@ class AwardWatcher:
             return True
         finally:
             self._running.discard(task_id)
+
+    @staticmethod
+    def _extract_team3b_context(details: Any) -> dict[str, Any] | None:
+        task_input = getattr(details, "input", None)
+        content = getattr(task_input, "content", None)
+        if not isinstance(content, str) or not content.lstrip().startswith("{"):
+            return None
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        has_model = bool(payload.get("model_id")) ^ bool(payload.get("model_cid"))
+        if has_model and isinstance(payload.get("input_data_base64"), str):
+            return payload
+        return None
+
+    async def _execute_via_team3b(
+        self,
+        *,
+        agent_id: str,
+        wallet: Any,
+        task_id: str,
+        market_context: dict[str, Any],
+        capabilities: list[str],
+    ) -> bool:
+        dispatcher = self.team3b_dispatcher_factory(agent_id, wallet)
+
+        async def on_submitted(job_id: str, input_hash: str | None = None) -> None:
+            await self.event_store.update_execution(
+                task_id,
+                status="submitted",
+                job_id=job_id,
+                agent_id=agent_id,
+                detail={"input_hash": input_hash} if input_hash else {},
+            )
+
+        team3b_task = SimpleNamespace(
+            task_id=task_id,
+            status="inprogress",
+            market_context=market_context,
+        )
+        try:
+            result = await dispatcher.dispatch_with_tracking(
+                team3b_task, on_submitted=on_submitted
+            )
+        except Exception as exc:
+            return await self._fail(
+                agent_id, task_id, f"team3b execution failed: {exc}",
+                capabilities=capabilities,
+            )
+        finally:
+            aclose = getattr(dispatcher, "aclose", None)
+            if callable(aclose):
+                await aclose()
+
+        if result.get("status") != "completed":
+            return await self._fail(
+                agent_id, task_id, f"team3b status={result.get('status')}",
+                capabilities=capabilities,
+            )
+
+        execution = (result.get("receipt") or {}).get("execution") or {}
+        raw_hash = str(execution.get("output_hash") or "").strip()
+        if not raw_hash:
+            return await self._fail(
+                agent_id, task_id, "team3b receipt missing execution.output_hash",
+                capabilities=capabilities,
+            )
+        result_hash = raw_hash if raw_hash.startswith("0x") else f"0x{raw_hash}"
+        await self.event_store.update_execution(
+            task_id,
+            status="artifact_pending",
+            agent_id=agent_id,
+            job_id=result.get("job_id"),
+            detail={
+                "result_hash": result_hash,
+                "capabilities": capabilities,
+                "proof_verifications": result.get("proof_verifications", []),
+            },
+        )
+        await self._record_artifact(
+            agent_id, task_id, result_hash, capabilities=capabilities
+        )
+        return True
 
     async def _required_capabilities(self, agent_id: str, task_id: str) -> list[str]:
         events = await self.event_store.list_events(
