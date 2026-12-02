@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from web3 import Web3
+from web3.exceptions import TransactionNotFound
 
 from backend.config import REPO_ROOT, settings
 
@@ -108,7 +110,114 @@ class ChainClient:
             tx_hash = self.w3.eth.send_raw_transaction(signed_tx)
             return _hex0x(tx_hash)
         except Exception as exc:
-            raise ChainError("TransactionRejected", str(exc)) from exc
+            msg = str(exc)
+            m = re.search(r"minimum required priority fee\s+(\d+)", msg, re.IGNORECASE)
+            if m:
+                min_wei = int(m.group(1))
+                min_gwei = min_wei / 1e9
+                msg = (
+                    f"{msg} (minimum priority fee is {min_gwei:g} Gwei; "
+                    f"fetch live EIP-1559 fees from GET /gas before signing)"
+                )
+            raise ChainError("TransactionRejected", msg) from exc
+
+    def gas_params(self, buffer_bps: int = 11000) -> dict[str, Any]:
+        """Returns live EIP-1559 fee parameters from the configured RPC.
+
+        Galileo's minimum priority fee fluctuates (100 -> 1000+ Gwei), so callers must
+        never hardcode gas tips. We take the higher of eth_maxPriorityFeePerGas and
+        (eth_gasPrice - baseFeePerGas), apply a buffer (default +10%), and compute
+        maxFeePerGas = 2 * baseFeePerGas + maxPriorityFeePerGas.
+        """
+        try:
+            latest = self.w3_read.eth.get_block("latest")
+            base_fee = int(latest.get("baseFeePerGas") or 0)
+            gas_price = int(self.w3_read.eth.gas_price)
+            try:
+                rpc_priority = int(self.w3_read.eth.max_priority_fee)
+            except Exception:
+                rpc_priority = max(0, gas_price - base_fee)
+
+            raw_priority = max(rpc_priority, max(0, gas_price - base_fee))
+            priority = max(1, (raw_priority * buffer_bps) // 10000)
+            max_fee = base_fee * 2 + priority
+            # Floor max_fee at buffered gas_price for legacy/strict RPC compatibility.
+            buffered_gas_price = (gas_price * buffer_bps) // 10000
+            if max_fee < buffered_gas_price:
+                max_fee = buffered_gas_price
+
+            return {
+                "chain_id": self.w3_read.eth.chain_id,
+                "block_number": int(latest["number"]),
+                "base_fee_wei": str(base_fee),
+                "rpc_gas_price_wei": str(gas_price),
+                "rpc_priority_fee_wei": str(rpc_priority),
+                "max_priority_fee_per_gas_wei": str(priority),
+                "max_fee_per_gas_wei": str(max_fee),
+                "max_priority_fee_gwei": round(priority / 1e9, 4),
+                "max_fee_gwei": round(max_fee / 1e9, 4),
+                "buffer_bps": buffer_bps,
+                "estimated_cost_0g": {
+                    "simple_transfer_21k": round((21_000 * max_fee) / 1e18, 6),
+                    "contract_call_150k": round((150_000 * max_fee) / 1e18, 6),
+                    "full_lifecycle_500k": round((500_000 * max_fee) / 1e18, 6),
+                },
+                "rbf_policy": {
+                    "wait_timeout_seconds": 30,
+                    "fee_bump_percent": 30,
+                    "max_attempts": 3,
+                },
+            }
+        except Exception as exc:
+            raise _classify(exc) from exc
+
+    def tx_status(self, tx_hash: str) -> dict[str, Any]:
+        """Reports whether a transaction is confirmed, reverted, pending, or not_found."""
+        try:
+            receipt = self.w3_read.eth.get_transaction_receipt(tx_hash)
+            head = int(self.w3_read.eth.block_number)
+            block_num = int(receipt["blockNumber"])
+            eff_price = int(receipt.get("effectiveGasPrice") or 0)
+            gas_used = int(receipt.get("gasUsed") or 0)
+            return {
+                "tx_hash": tx_hash,
+                "state": "confirmed" if int(receipt["status"]) == 1 else "reverted",
+                "block_number": block_num,
+                "confirmations": max(0, head - block_num + 1),
+                "gas_used": gas_used,
+                "effective_gas_price_wei": str(eff_price),
+                "effective_gas_price_gwei": round(eff_price / 1e9, 4),
+                "cost_0g": round((gas_used * eff_price) / 1e18, 6),
+            }
+        except TransactionNotFound:
+            pass
+        except Exception as exc:
+            raise _classify(exc) from exc
+
+        try:
+            tx = self.w3_read.eth.get_transaction(tx_hash)
+            max_prio = tx.get("maxPriorityFeePerGas")
+            max_fee = tx.get("maxFeePerGas") or tx.get("gasPrice")
+            return {
+                "tx_hash": tx_hash,
+                "state": "pending",
+                "from": tx.get("from"),
+                "nonce": tx.get("nonce"),
+                "max_priority_fee_gwei": round(int(max_prio) / 1e9, 4) if max_prio is not None else None,
+                "max_fee_gwei": round(int(max_fee) / 1e9, 4) if max_fee is not None else None,
+            }
+        except TransactionNotFound:
+            return {
+                "tx_hash": tx_hash,
+                "state": "not_found",
+                "hint": (
+                    "Transaction is unknown to this RPC node (dropped, evicted, or sent to "
+                    "a different RPC with an underpriced fee). Check nonce and resubmit with "
+                    "live fees from GET /gas."
+                ),
+            }
+        except Exception as exc:
+            raise _classify(exc) from exc
 
 
     # --- helpers for Team 3c and the storage flow -------------------------------

@@ -98,6 +98,40 @@ def network_config() -> dict:
         raise HTTPException(status_code=503, detail={"code": "NotConfigured", "message": str(exc)})
 
 
+@app.get("/gas")
+def gas_parameters(buffer_bps: int = 11000) -> dict:
+    """Live EIP-1559 fee parameters + RBF policy for Galileo testnet.
+
+    Callers should fetch fees here (or via eth_maxPriorityFeePerGas on the same RPC)
+    before signing rather than hardcoding gas tips.
+    """
+    if not (10000 <= buffer_bps <= 30000):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "InvalidBuffer", "message": "buffer_bps must be between 10000 (1.0x) and 30000 (3.0x)"},
+        )
+    try:
+        return get_client().gas_params(buffer_bps=buffer_bps)
+    except ChainError as exc:
+        status = 504 if exc.code == "ReadTimeout" else 503
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
+
+
+@app.get("/tx/{tx_hash}")
+def transaction_status(tx_hash: str) -> dict:
+    """Checks whether a submitted transaction is confirmed, reverted, pending, or not_found."""
+    if not TASK_ID_RE.match(tx_hash):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "InvalidTxHash", "message": "tx_hash must be 0x + 64 hex chars"},
+        )
+    try:
+        return get_client().tx_status(tx_hash)
+    except ChainError as exc:
+        status = 504 if exc.code == "ReadTimeout" else 400
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
+
+
 @app.get("/tasks/{task_id}")
 def task_summary(task_id: str) -> dict:
     """Task record, funding, worker, proof and artifact hash in one read (results access)."""
