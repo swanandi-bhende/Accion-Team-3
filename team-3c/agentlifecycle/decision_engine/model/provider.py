@@ -112,6 +112,9 @@ def create_chat_model(
             "The langchain-openai package is not installed. Install dependencies from "
             "agentlifecycle/requirements.txt."
         ) from exc
+    if provider == "ollama":
+        base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1").strip()
+        kwargs["base_url"] = base_url or "http://localhost:11434/v1"
     return ChatOpenAI(**kwargs)
 
 

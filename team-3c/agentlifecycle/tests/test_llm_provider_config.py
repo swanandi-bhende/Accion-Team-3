@@ -158,6 +158,27 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertEqual(type(model).__name__, "ChatGoogleGenerativeAI")
         self.assertNotIn("g-secret-should-not-appear", repr(model))
 
+    def test_ollama_provider_requires_no_api_key_and_defaults_to_qwen(self):
+        with patch.dict(os.environ, {"DECISION_LLM_PROVIDER": "ollama"}, clear=True):
+            config = DecisionModelConfiguration.from_env()
+        self.assertEqual(config.provider, "ollama")
+        self.assertEqual(config.model_name, "qwen3.5:4b")
+        self.assertEqual(config.temperature, 0.0)
+        self.assertEqual(config.api_key, "ollama")
+        self.assertTrue(config.enabled)
+
+    def test_ollama_provider_constructs_chat_openai_with_base_url(self):
+        values = {
+            "DECISION_LLM_PROVIDER": "ollama",
+            "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        }
+        with patch.dict(os.environ, values, clear=True):
+            config = DecisionModelConfiguration.from_env()
+            model = create_chat_model(config)
+        self.assertEqual(type(model).__name__, "ChatOpenAI")
+        self.assertEqual(model.model_name, "qwen3.5:4b")
+        self.assertEqual(model.openai_api_base, "http://127.0.0.1:11434/v1")
+
 
 if __name__ == "__main__":
     unittest.main()

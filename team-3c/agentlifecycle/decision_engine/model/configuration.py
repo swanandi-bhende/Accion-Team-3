@@ -46,6 +46,11 @@ PROVIDERS: dict[str, ProviderSpec] = {
         default_model="gemini-3.8-flash",
         default_temperature=None,
     ),
+    "ollama": ProviderSpec(
+        key_env_vars=(),
+        default_model="qwen3.5:4b",
+        default_temperature=0.0,
+    ),
 }
 
 
@@ -56,6 +61,8 @@ def supported_providers() -> str:
 def api_key_from_env(provider: str) -> str:
     """Read the API key for ``provider`` from its environment variable(s)."""
     spec = PROVIDERS[provider]
+    if not spec.key_env_vars:
+        return "ollama"
     for env_var in spec.key_env_vars:
         api_key = os.getenv(env_var, "").strip()
         if api_key:
