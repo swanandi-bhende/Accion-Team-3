@@ -1,10 +1,10 @@
 {
   "network": "galileo",
   "chainId": 16602,
-  "deployedAtBlock": 61149114,
-  "deployedAt": "2026-10-20T11:12:05.346Z",
-  "deployer": "0x21dbf28f735063d8D43D7DB6Aa1550b9724755f2",
-  "gitCommit": null,
+  "deployedAtBlock": 68891597,
+  "deployedAt": "2026-12-03T06:37:47.102Z",
+  "deployer": "0x20ce810d4bE4E5a883996Fd1B7DC967cA66765eb",
+  "gitCommit": "609223e945cb235ff4aff27d61b782b1b1047e8b",
   "compiler": {
     "version": "0.8.20",
     "evmVersion": "shanghai",
@@ -23,40 +23,33 @@
     "IdentityContract": {},
     "TaskManager": {},
     "SettlementContract": {
-      "escrow": "0x5B685Ca03A8072FB3f9721Dd7017Ed0D8C719217",
-      "staking": "0x41eCc7485d2Bbc188B4f638871ca3f00D2c65C38",
-      "taskManager": "0xA55f34e4137aD55f48aB268d4361F2225C4B5078",
-      "treasury": "0x21dbf28f735063d8D43D7DB6Aa1550b9724755f2"
+      "escrow": "0x2F69d913529A6Be1EE2595a1645E3815E295020C",
+      "staking": "0xC2ce2AdbdA05B446Ca51c5fe4d67571e117F839b",
+      "taskManager": "0x865927c3801BEE28E427F3087548E6EF555670AC",
+      "treasury": "0x20ce810d4bE4E5a883996Fd1B7DC967cA66765eb"
     }
   },
   "initCalls": {
-    "EscrowContract.setSettlementContract": "0x45D1a7AF404D2EDf5E5c23C7c0b6338227b9BC4E",
-    "EscrowContract.setTaskManagerContract": "0xA55f34e4137aD55f48aB268d4361F2225C4B5078",
-    "StakingContract.setSettlementContract": "0x45D1a7AF404D2EDf5E5c23C7c0b6338227b9BC4E",
-    "TaskManager.setSettlementContract": "0x45D1a7AF404D2EDf5E5c23C7c0b6338227b9BC4E"
+    "EscrowContract.setSettlementContract": "0xD87b258B76c3C05c89eE38eB4390EAb76Ad25413",
+    "EscrowContract.setTaskManagerContract": "0x865927c3801BEE28E427F3087548E6EF555670AC",
+    "StakingContract.setSettlementContract": "0xD87b258B76c3C05c89eE38eB4390EAb76Ad25413",
+    "TaskManager.setSettlementContract": "0xD87b258B76c3C05c89eE38eB4390EAb76Ad25413"
   },
   "Token": "0x22374BC6FF12FF2Bf407Da332F16Ee65D52CE0EC",
   "TokenSymbol": "TEST",
   "TokenDecimals": 18,
   "Prover": "0x28FB61Dc27a37091f53C0c37b5026AdBbF5E1F46",
-  "EscrowContract": "0x5B685Ca03A8072FB3f9721Dd7017Ed0D8C719217",
-  "StakingContract": "0x41eCc7485d2Bbc188B4f638871ca3f00D2c65C38",
-  "IdentityContract": "0xC70c8865eACC340AB15Af8d4e726F438Cd639Db9",
-  "TaskManager": "0xA55f34e4137aD55f48aB268d4361F2225C4B5078",
-  "SettlementContract": "0x45D1a7AF404D2EDf5E5c23C7c0b6338227b9BC4E",
-  "Treasury": "0x21dbf28f735063d8D43D7DB6Aa1550b9724755f2",
+  "EscrowContract": "0x2F69d913529A6Be1EE2595a1645E3815E295020C",
+  "StakingContract": "0xC2ce2AdbdA05B446Ca51c5fe4d67571e117F839b",
+  "IdentityContract": "0x3A9598c135a39662eEa39560F80Fba55A5285454",
+  "TaskManager": "0x865927c3801BEE28E427F3087548E6EF555670AC",
+  "SettlementContract": "0xD87b258B76c3C05c89eE38eB4390EAb76Ad25413",
+  "Treasury": "0x20ce810d4bE4E5a883996Fd1B7DC967cA66765eb",
   "txHashes": {
-    "EscrowContract": "0x8d5b22a06d6e65e7a782d40aa7b289682fce5e3ed63d84e8115734d755738ae0",
-    "StakingContract": "0xbb2e05b32bfe9b61519c3262c2d2ecbcb6cbd1bd4dada1e3b624eddaa147baf5",
-    "IdentityContract": "0x992dd54867f4191ff038a9074dbdd242f94bb6b7d394dba70c65679e4b8b8b7e",
-    "TaskManager": "0x55475550410f050477374c13330c77f0ae9a73c6eee08650a21365bc7f48836a",
-    "SettlementContract": "0xcecfe6c43a83aa3096bf4ed0f51b83ad7a17d3fcb2248ed2bb783a1a7e6969a4"
-  },
-  "explorer": {
-    "EscrowContract": "https://chainscan-galileo.0g.ai/address/0x5B685Ca03A8072FB3f9721Dd7017Ed0D8C719217#code",
-    "StakingContract": "https://chainscan-galileo.0g.ai/address/0x41eCc7485d2Bbc188B4f638871ca3f00D2c65C38#code",
-    "IdentityContract": "https://chainscan-galileo.0g.ai/address/0xC70c8865eACC340AB15Af8d4e726F438Cd639Db9#code",
-    "TaskManager": "https://chainscan-galileo.0g.ai/address/0xA55f34e4137aD55f48aB268d4361F2225C4B5078#code",
-    "SettlementContract": "https://chainscan-galileo.0g.ai/address/0x45D1a7AF404D2EDf5E5c23C7c0b6338227b9BC4E#code"
+    "EscrowContract": "0xab84fd4edba326c601e51446b64e72f24bd793db50199798d6f9f68a173a774c",
+    "StakingContract": "0xda688d65baa200196f8f0a492db2ed9d245b781ec95c279ea62eb4b15d45e8e6",
+    "IdentityContract": "0x2270c8f39d38e9cfc90025a8f86d4c5130a00158f2fb9760d445b0a08e5280f9",
+    "TaskManager": "0xc56c9f198b70d483914bb8ee3b1e2e55d8d881b6f65d03af0dab2acce8050c61",
+    "SettlementContract": "0x934b0f8be74a0b3e2b98e8bda8dafcedacfa91d42d8ec46b6d0a060eee979983"
   }
 }

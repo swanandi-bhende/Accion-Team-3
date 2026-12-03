@@ -30,7 +30,7 @@ from scripts.galileo_tx import GALILEO_CHAIN_ID, GALILEO_RPC_URL, get_live_eip15
 
 # (label, address, min_calls_at_live_gas, min_test_tokens)
 DEMO_WALLETS = [
-    ("3A_DEPLOYER", "0x21dbf28f735063d8D43D7DB6Aa1550b9724755f2", 2, 0),
+    ("3A_DEPLOYER", "0x20ce810d4bE4E5a883996Fd1B7DC967cA66765eb", 2, 0),
     ("3B_PROVER", "0x28FB61Dc27a37091f53C0c37b5026AdBbF5E1F46", 5, 0),
     ("3B_CREATOR", "0xbfBf7Ca4f33993fA8b918d38286dad927231FB72", 4, 10),
     ("3B_BIDDER", "0x97Fd7Be440757617B426FF68A85f58Ea34a7bfe6", 2, 0),

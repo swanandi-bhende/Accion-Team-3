@@ -522,7 +522,7 @@ class TeamAChainClient:
             fees = self._live_eip1559_fees()
             priority, max_fee = fees if fees is not None else (None, None)
             wait_s = min(30.0, float(self.settings.tx_timeout_seconds))
-            max_attempts = 3
+            max_attempts = 5
             bump_percent = 30
             tx_hash: str | None = None
             receipt = None
@@ -551,6 +551,11 @@ class TeamAChainClient:
                         base_p = priority or min_wei
                         priority = max(int(min_wei * 1.15), int(base_p * (100 + bump_percent) / 100))
                         max_fee = max(max_fee or 0, priority + max(1_000_000_000, priority // 10))
+                        continue
+                    if "replacement transaction underpriced" in msg.lower() and attempt < max_attempts:
+                        base_p = priority or 2_200_000_000_000
+                        priority = int(base_p * (100 + bump_percent) / 100)
+                        max_fee = max(int((max_fee or base_p) * (100 + bump_percent) / 100), priority + 1_000_000_000)
                         continue
                     if "already known" not in msg.lower():
                         # The node ANSWERED with a refusal (e.g. insufficient funds for
