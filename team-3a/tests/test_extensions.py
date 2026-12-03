@@ -173,6 +173,20 @@ class ViewChain:
     def build_call(self, contract, method, params):
         return {"to": "0xTaskManager", "data": f"0xencoded:{method}:{params[1]}"}
 
+    def gas_params(self, buffer_bps=11000):
+        return {
+            "chain_id": 16602,
+            "block_number": 68800000,
+            "max_priority_fee_per_gas_wei": str((2000 * 10**9 * buffer_bps) // 10000),
+            "max_fee_per_gas_wei": str((2000 * 10**9 * buffer_bps) // 10000 + 14),
+            "buffer_bps": buffer_bps,
+        }
+
+    def tx_status(self, tx_hash):
+        if tx_hash == TASK_ID:
+            return {"tx_hash": tx_hash, "state": "confirmed", "block_number": 68800001, "confirmations": 3}
+        return {"tx_hash": tx_hash, "state": "not_found"}
+
 
 @pytest.fixture
 def rpc():
@@ -232,3 +246,78 @@ def test_submit_returns_a_0x_prefixed_hash():
 
     assert _hex0x(bytes.fromhex("ab" * 32)) == "0x" + "ab" * 32
     assert _hex0x(b"\x01") == "0x01"
+
+
+# --- Galileo gas oracle, tx status, and RBF helper --------------------------------------
+
+def test_gas_endpoint_returns_live_fees_and_validates_buffer(rpc):
+    r = rpc.get("/gas")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["chain_id"] == 16602
+    assert body["max_priority_fee_per_gas_wei"] == str(2200 * 10**9)
+
+    assert rpc.get("/gas", params={"buffer_bps": 12500}).json()["buffer_bps"] == 12500
+    assert rpc.get("/gas", params={"buffer_bps": 5000}).status_code == 422
+    assert rpc.get("/gas", params={"buffer_bps": 99999}).status_code == 422
+
+
+def test_tx_status_endpoint_confirmed_not_found_and_malformed(rpc):
+    r_ok = rpc.get(f"/tx/{TASK_ID}")
+    assert r_ok.status_code == 200 and r_ok.json()["state"] == "confirmed"
+
+    r_missing = rpc.get("/tx/0x" + "cd" * 32)
+    assert r_missing.status_code == 200 and r_missing.json()["state"] == "not_found"
+
+    r_bad = rpc.get("/tx/not-a-hash")
+    assert r_bad.status_code == 422 and r_bad.json()["code"] == "InvalidTxHash"
+
+
+def test_galileo_rbf_helper_bumps_on_min_priority_error_and_timeout():
+    from web3.exceptions import TimeExhausted
+    from scripts.galileo_tx import send_tx_with_rbf
+
+    sent_txs = []
+
+    class FakeEth:
+        chain_id = 16602
+        gas_price = 100 * 10**9
+        max_priority_fee = 100 * 10**9
+
+        def get_block(self, _):
+            return {"number": 100, "baseFeePerGas": 7}
+
+        def get_transaction_count(self, *_):
+            return 7
+
+        def estimate_gas(self, _):
+            return 100_000
+
+        def send_raw_transaction(self, raw):
+            sent_txs.append(raw)
+            if len(sent_txs) == 1:
+                raise RuntimeError("transaction priority fee below minimum required priority fee 1000000000000")
+            return bytes.fromhex("ab" * 32)
+
+        def wait_for_transaction_receipt(self, tx_hash, timeout=30):
+            if len(sent_txs) == 2:
+                raise TimeExhausted("timed out")
+            return {"status": 1, "blockNumber": 105, "gasUsed": 90_000, "effectiveGasPrice": 1500 * 10**9}
+
+    class FakeAccount:
+        address = "0x" + "22" * 20
+
+        def sign_transaction(self, tx):
+            return SimpleNamespace(raw_transaction=dict(tx))
+
+    fake_w3 = SimpleNamespace(eth=FakeEth())
+    receipt = send_tx_with_rbf(
+        fake_w3, FakeAccount(), {"to": "0x" + "33" * 20, "value": 0}, wait_timeout=1, max_attempts=3
+    )
+    assert receipt["status"] == 1
+    assert len(sent_txs) == 3
+    # All 3 attempts used the exact same nonce (no nonce gap)
+    assert {t["nonce"] for t in sent_txs} == {7}
+    # Attempt 2 auto-jumped above the 1000 Gwei error floor; Attempt 3 bumped further for RBF
+    assert sent_txs[1]["maxPriorityFeePerGas"] >= 1150 * 10**9
+    assert sent_txs[2]["maxPriorityFeePerGas"] > sent_txs[1]["maxPriorityFeePerGas"]

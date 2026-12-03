@@ -116,9 +116,22 @@ createTask ─► (agents) placeBid ─► creator deposits (approve + deposit) 
 ## 7. Network config (3b item 7)
 - **0G Galileo Testnet**, **chain ID 16602**. `deployments/galileo.json` → `chainId`, `deployedAtBlock`.
 - Explorer: `https://chainscan-galileo.0g.ai` — use `deployedAtBlock` as the event scan start.
-- RPC: `https://evmrpc-testnet.0g.ai` (default public endpoint; use a dedicated node for
-  production workloads — official docs suggest QuickNode / Ankr / dRPC for heavy usage).
+- **Canonical RPC (all teams):** `https://evmrpc-testnet.0g.ai`. Every team must use the **same**
+  RPC endpoint for nonce lookup, gas estimation, and tx submission for a given wallet — never
+  split the same wallet across dRPC and the official RPC (causes local-only pending txs and
+  nonce drift).
 - Gas token: **0G** (native). No ERC-20 wrapping needed for gas.
+- **Dynamic EIP-1559 gas & RBF policy (mandatory on Galileo):**
+  Galileo's validator minimum priority fee fluctuates dynamically (observed moving from 100 Gwei
+  to 1000–2000 Gwei within a single day). **Never hardcode gas prices.**
+  1. Query live EIP-1559 fees right before signing — either via Team 3a's RPC wrapper `GET /gas`
+     or directly via `eth_maxPriorityFeePerGas` + `latest.baseFeePerGas` (+10% buffer).
+  2. Wait at most **30 seconds** for confirmation (Galileo block time is ~0.5 s; valid txs mine
+     in < 5 s). If unconfirmed after 30 s, resubmit with the **same nonce** and a **+30% fee bump**
+     (Replace-By-Fee). Reference Python helper: `scripts/galileo_tx.py` (`send_tx_with_rbf`).
+  3. Inspect pending/dropped tx state via `GET /tx/{tx_hash}` on the RPC wrapper.
+  4. Run `python scripts/preflight-galileo.py` before any live integration demo to verify live gas
+     fees, contract wiring, prover status, stuck nonces, and wallet 0G/TEST headroom.
 - Gas: a full 50-item `submitProofs` batch measured **≈8.4M gas** (~170k per proof, mostly
   storing the CID string). Always `estimateGas` and add ~20% headroom.
 - Local development: `npm run node` (chain ID 31337, `http://127.0.0.1:8545`).
@@ -157,6 +170,9 @@ processing by `(transactionHash, logIndex)` and re-check `getTask` before dispat
 | Read results | `GET /tasks/{taskId}` on the RPC wrapper returns status, worker, escrow balance, proof (`model_cid`, hashes) and artifact hash in one call; or subscribe to `ProofSubmitted` / `TaskSettled` |
 | Upload a model artifact | `POST /upload` (multipart: `task_id`, `file`) returns `content_hash` and an **unsigned** `record_tx {to,data}`. Sign it with your wallet and `POST /submit` it |
 | Submit a signed tx | `POST /submit {"signed_tx": "0x…"}` → `{"tx_hash": "0x…"}` |
+| Live EIP-1559 gas fees | `GET /gas` returns live `max_priority_fee_per_gas_wei`, `max_fee_per_gas_wei` (+10% buffer), and RBF policy (never hardcode gas on Galileo) |
+| Check tx status | `GET /tx/{tx_hash}` returns `confirmed`, `reverted`, `pending`, or `not_found` with confirmations & effective gas price |
+| RBF sender helper & preflight | `scripts/galileo_tx.py` (`send_tx_with_rbf`) and `python scripts/preflight-galileo.py` |
 
 The RPC wrapper never holds keys. Items in Team C's list that concern 3b ↔ 3c only
 (`InferenceRequest` payload, auth for `POST /inference`, model registry, staging URL) are
