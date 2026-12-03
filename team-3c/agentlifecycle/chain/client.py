@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable
@@ -491,46 +492,98 @@ class TeamAChainClient:
     def _call(self, fn_call: Any) -> Any:
         return self._rpc(lambda: fn_call.call())
 
+    _MIN_PRIO_RE = re.compile(r"minimum required priority fee\s+(\d+)", re.IGNORECASE)
+
+    def _live_eip1559_fees(self, buffer_bps: int = 11000) -> tuple[int, int] | None:
+        try:
+            latest = self._rpc(lambda: self.w3.eth.get_block("latest"))
+            base_fee = int(latest.get("baseFeePerGas") or 0)
+            gas_price = int(self._rpc(lambda: self.w3.eth.gas_price))
+        except Exception:
+            return None
+        try:
+            rpc_priority = int(self._rpc(lambda: self.w3.eth.max_priority_fee))
+        except Exception:
+            rpc_priority = max(0, gas_price - base_fee)
+        raw_priority = max(rpc_priority, max(0, gas_price - base_fee))
+        priority = max(1, (raw_priority * buffer_bps) // 10000)
+        max_fee = max(base_fee * 2 + priority, (gas_price * buffer_bps) // 10000)
+        return priority, max_fee
+
     def _send(self, wallet: Any, fn_call: Any) -> TxResult:
         """Estimate (reverts surface here, before any gas is spent), sign with
-        the wallet, send, wait for the receipt. One transaction at a time per
-        wallet (nonce safety)."""
+        the wallet, send with live EIP-1559 fees + 30s same-nonce RBF (+30% bump),
+        and wait for the receipt. One transaction at a time per wallet."""
         with wallet.nonce_lock:
             gas = self._rpc(lambda: fn_call.estimate_gas({"from": wallet.address}))
             nonce = self._rpc(
-                lambda: self.w3.eth.get_transaction_count(wallet.address, "pending")
+                lambda: self.w3.eth.get_transaction_count(wallet.address, "latest")
             )
-            # web3 fills the fee fields (EIP-1559 or legacy) from the node,
-            # the same way Team 3B's Galileo scripts do.
-            transaction = self._rpc(lambda: fn_call.build_transaction({
-                "from": wallet.address,
-                "nonce": nonce,
-                "chainId": self.settings.chain_id,
-                "gas": int(gas * self.settings.gas_multiplier) + 1,
-            }))
-            raw = wallet.sign_transaction(transaction)
-            try:
-                tx_hash = _hex0x(self.w3.eth.send_raw_transaction(raw))
-            except (Web3RPCError, ValueError) as exc:
-                # The node ANSWERED with a refusal (e.g. insufficient funds for
-                # gas, nonce too low): certain, nothing was accepted.
-                raise ChainRevertError("TransactionRejected", _rpc_message(exc)) from exc
-            except Exception as exc:
-                # We may or may not have delivered it: outcome unknown.
-                raise ChainTransactionTimeout(
-                    _hex0x(Web3.keccak(raw)),
-                    f"Send failed after signing ({type(exc).__name__}); outcome unknown",
-                ) from exc
-            try:
-                receipt = self.w3.eth.wait_for_transaction_receipt(
-                    tx_hash, timeout=self.settings.tx_timeout_seconds
-                )
-            except (TimeExhausted, TransactionNotFound) as exc:
-                raise ChainTransactionTimeout(tx_hash) from exc
-            except Exception as exc:
-                raise ChainTransactionTimeout(
-                    tx_hash, f"Receipt check failed ({type(exc).__name__}); outcome unknown"
-                ) from exc
+            fees = self._live_eip1559_fees()
+            priority, max_fee = fees if fees is not None else (None, None)
+            wait_s = min(30.0, float(self.settings.tx_timeout_seconds))
+            max_attempts = 3
+            bump_percent = 30
+            tx_hash: str | None = None
+            receipt = None
+
+            for attempt in range(1, max_attempts + 1):
+                tx_params: dict[str, Any] = {
+                    "from": wallet.address,
+                    "nonce": nonce,
+                    "chainId": self.settings.chain_id,
+                    "gas": int(gas * self.settings.gas_multiplier) + 1,
+                }
+                if priority is not None and max_fee is not None:
+                    tx_params["maxPriorityFeePerGas"] = priority
+                    tx_params["maxFeePerGas"] = max_fee
+                transaction = self._rpc(lambda: fn_call.build_transaction(tx_params))
+                if isinstance(transaction, dict) and priority is not None and max_fee is not None:
+                    transaction.pop("gasPrice", None)
+                raw = wallet.sign_transaction(transaction)
+                try:
+                    tx_hash = _hex0x(self.w3.eth.send_raw_transaction(raw))
+                except (Web3RPCError, ValueError) as exc:
+                    msg = _rpc_message(exc)
+                    m = self._MIN_PRIO_RE.search(msg)
+                    if m and attempt < max_attempts:
+                        min_wei = int(m.group(1))
+                        base_p = priority or min_wei
+                        priority = max(int(min_wei * 1.15), int(base_p * (100 + bump_percent) / 100))
+                        max_fee = max(max_fee or 0, priority + max(1_000_000_000, priority // 10))
+                        continue
+                    if "already known" not in msg.lower():
+                        # The node ANSWERED with a refusal (e.g. insufficient funds for
+                        # gas, nonce too low): certain, nothing was accepted.
+                        raise ChainRevertError("TransactionRejected", msg) from exc
+                    tx_hash = tx_hash or _hex0x(Web3.keccak(raw))
+                except Exception as exc:
+                    # We may or may not have delivered it: outcome unknown.
+                    raise ChainTransactionTimeout(
+                        _hex0x(Web3.keccak(raw)),
+                        f"Send failed after signing ({type(exc).__name__}); outcome unknown",
+                    ) from exc
+
+                try:
+                    receipt = self.w3.eth.wait_for_transaction_receipt(
+                        tx_hash, timeout=wait_s
+                    )
+                    break
+                except (TimeExhausted, TransactionNotFound) as exc:
+                    if attempt == max_attempts:
+                        raise ChainTransactionTimeout(tx_hash) from exc
+                    live = self._live_eip1559_fees()
+                    live_p, live_m = live if live is not None else (0, 0)
+                    priority = max(live_p, int((priority or 1) * (100 + bump_percent) / 100))
+                    max_fee = max(live_m, int((max_fee or 1) * (100 + bump_percent) / 100), priority + 1_000_000_000)
+                    time.sleep(1)
+                except Exception as exc:
+                    raise ChainTransactionTimeout(
+                        tx_hash, f"Receipt check failed ({type(exc).__name__}); outcome unknown"
+                    ) from exc
+
+            if receipt is None or tx_hash is None:
+                raise ChainTransactionTimeout(tx_hash or "")
         if int(receipt["status"]) != 1:
             raise ChainRevertError("TransactionReverted", tx_hash)
         return TxResult(

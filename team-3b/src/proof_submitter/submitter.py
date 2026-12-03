@@ -4,12 +4,14 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from web3.exceptions import TimeExhausted
 
 from common.constants import DEVELOPMENT_PROOF_BACKEND, PRODUCTION_PROOF_BACKENDS
 from common.exceptions import ProofNotSubmittableError
@@ -335,22 +337,92 @@ class ProofSubmitter:
         )
         return tx_hash, self._rejected_from_receipt(receipt, proofs)
 
+    _MIN_PRIO_RE = re.compile(r"minimum required priority fee\s+(\d+)", re.IGNORECASE)
+
+    @staticmethod
+    def _live_eip1559_fees(web3: Any, buffer_bps: int = 11000) -> tuple[int, int] | None:
+        try:
+            latest = web3.eth.get_block("latest")
+            base_fee = int(latest.get("baseFeePerGas") or 0)
+            gas_price = int(web3.eth.gas_price)
+        except Exception:
+            return None
+        try:
+            rpc_priority = int(web3.eth.max_priority_fee)
+        except Exception:
+            rpc_priority = max(0, gas_price - base_fee)
+        raw_priority = max(rpc_priority, max(0, gas_price - base_fee))
+        priority = max(1, (raw_priority * buffer_bps) // 10000)
+        max_fee = max(base_fee * 2 + priority, (gas_price * buffer_bps) // 10000)
+        return priority, max_fee
+
+    def _wait_receipt(self, tx_hash: Any, timeout: float) -> Any:
+        try:
+            return self.web3.eth.wait_for_transaction_receipt(tx_hash, timeout=timeout)
+        except TypeError:
+            return self.web3.eth.wait_for_transaction_receipt(tx_hash)
+
     def _transact(self, call: Any) -> tuple[str, Any]:
-        """Sign and send one contract call, wait for its receipt, and fail on a revert.
+        """Sign and send one contract call with live EIP-1559 fees and 30s same-nonce RBF.
 
         Returns the transaction hash as a hex string, and the receipt.
         """
         sender = self._sender()
-        if self.private_key:
-            transaction = call.build_transaction({
-                "from": sender,
-                "nonce": self.web3.eth.get_transaction_count(sender),
-            })
-            signed = self.web3.eth.account.sign_transaction(transaction, private_key=self.private_key)
-            tx_hash = self.web3.eth.send_raw_transaction(signed.raw_transaction)
-        else:
+        if not self.private_key:
             tx_hash = call.transact({"from": sender})
-        receipt = self.web3.eth.wait_for_transaction_receipt(tx_hash)
+            receipt = self._wait_receipt(tx_hash, timeout=30.0)
+            if getattr(receipt, "status", receipt.get("status", 1) if isinstance(receipt, dict) else 1) != 1:
+                raise RuntimeError("transaction reverted")
+            normalised = str(tx_hash.hex()) if hasattr(tx_hash, "hex") else str(tx_hash)
+            return normalised, receipt
+
+        try:
+            nonce = self.web3.eth.get_transaction_count(sender, "latest")
+        except TypeError:
+            nonce = self.web3.eth.get_transaction_count(sender)
+
+        fees = self._live_eip1559_fees(self.web3)
+        priority, max_fee = fees if fees is not None else (None, None)
+        max_attempts = 3
+        bump_percent = 30
+        tx_hash: Any = None
+
+        for attempt in range(1, max_attempts + 1):
+            tx_params: dict[str, Any] = {"from": sender, "nonce": nonce}
+            if priority is not None and max_fee is not None:
+                tx_params["maxPriorityFeePerGas"] = priority
+                tx_params["maxFeePerGas"] = max_fee
+            transaction = call.build_transaction(tx_params)
+            if isinstance(transaction, dict) and priority is not None and max_fee is not None:
+                transaction.pop("gasPrice", None)
+            signed = self.web3.eth.account.sign_transaction(transaction, private_key=self.private_key)
+            try:
+                tx_hash = self.web3.eth.send_raw_transaction(signed.raw_transaction)
+            except Exception as exc:
+                m = self._MIN_PRIO_RE.search(str(exc))
+                if m and attempt < max_attempts:
+                    min_wei = int(m.group(1))
+                    base_p = priority or min_wei
+                    priority = max(int(min_wei * 1.15), int(base_p * (100 + bump_percent) / 100))
+                    max_fee = max(max_fee or 0, priority + max(1_000_000_000, priority // 10))
+                    continue
+                if "already known" not in str(exc).lower():
+                    raise
+
+            try:
+                receipt = self._wait_receipt(tx_hash, timeout=30.0)
+                break
+            except TimeExhausted:
+                if attempt == max_attempts:
+                    raise
+                live = self._live_eip1559_fees(self.web3)
+                live_p, live_m = live if live is not None else (0, 0)
+                priority = max(live_p, int((priority or 1) * (100 + bump_percent) / 100))
+                max_fee = max(live_m, int((max_fee or 1) * (100 + bump_percent) / 100), priority + 1_000_000_000)
+                time.sleep(1)
+        else:
+            raise RuntimeError("transaction failed after RBF attempts")
+
         if getattr(receipt, "status", receipt.get("status", 1) if isinstance(receipt, dict) else 1) != 1:
             raise RuntimeError("transaction reverted")
         normalised = str(tx_hash.hex()) if hasattr(tx_hash, "hex") else str(tx_hash)
