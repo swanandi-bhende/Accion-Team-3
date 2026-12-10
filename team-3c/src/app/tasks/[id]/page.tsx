@@ -9,7 +9,9 @@ import { marketChain, taskManagerAbi, escrowAbi, erc20Abi } from '@/config/chain
 import { getMarketConfig, usePoll, useTokenSymbol, type TaskDetail } from '@/lib/api';
 import { addressUrl, short, statusLabel, timeLeft, txUrl } from '@/lib/format';
 import { useTxRunner } from '@/lib/tx';
+
 const STEPS = ['Open for bids', 'Bid accepted', 'Work delivered (local)', 'Completed', 'Settled'];
+
 export default function TaskPage() {
   const sym = useTokenSymbol();
   const { id } = useParams<{ id: string }>();
@@ -17,85 +19,353 @@ export default function TaskPage() {
   const { address, chainId } = useConnection();
   const { toast } = useApp();
   const tx = useTxRunner();
-  if (error && !data) return <div className="space-y-4"><Link href="/marketplace" className="text-sm text-violet-600">← Task Marketplace</Link><Notice tone="error">{error}</Notice></div>;
-  if (!data) return <p className="text-slate-400">Loading…</p>;
+
+  if (error && !data) {
+    return (
+      <div className="space-y-4">
+        <Link href="/marketplace" className="text-[13.5px] font-medium text-[var(--accent-ink)]">
+          ← Jobs
+        </Link>
+        <Notice tone="error">{error}</Notice>
+      </div>
+    );
+  }
+  if (!data) return <p className="text-[var(--muted)]">Loading…</p>;
+
   const { task, details, bids, decisions, results, settlement, execution } = data;
   const isCreator = !!address && address.toLowerCase() === task.creator.toLowerCase();
   const onChain = chainId === marketChain.id;
   const delivered = !!task.artifact_hash || results.length > 0;
-  const cur = task.status === 'Settled' ? 4 : task.status === 'Completed' ? 3 : task.status === 'InProgress' ? (delivered ? 2 : 1) : 0;
+  const cur =
+    task.status === 'Settled'
+      ? 4
+      : task.status === 'Completed'
+      ? 3
+      : task.status === 'InProgress'
+      ? delivered
+        ? 2
+        : 1
+      : 0;
   const taskId = task.task_id;
 
-  const accept = (bidder: `0x${string}`) => tx.run(async () => {
-    const cfg = await getMarketConfig();
-    await tx.send('acceptBid', { address: cfg.contracts.TaskManager, abi: taskManagerAbi, functionName: 'acceptBid', args: [taskId, bidder], chainId: marketChain.id });
-    toast('Bid accepted. The agent starts working.'); reload();
-  });
-  const complete = () => tx.run(async () => {
-    const cfg = await getMarketConfig();
-    await tx.send('markComplete', { address: cfg.contracts.TaskManager, abi: taskManagerAbi, functionName: 'markComplete', args: [taskId], chainId: marketChain.id });
-    toast('Marked complete. The agent will settle automatically.'); reload();
-  });
-  const fund = () => tx.run(async () => {
-    const cfg = await getMarketConfig();
-    // Team 3A rule: settlement needs escrow >= bounty, so deposit what is missing.
-    const missing = BigInt(task.bounty_units) - BigInt(task.funded_units);
-    const amount = missing > BigInt(0) ? missing : BigInt(task.bounty_units);
-    await tx.send('approve', { address: cfg.contracts.Token, abi: erc20Abi, functionName: 'approve', args: [cfg.contracts.EscrowContract, amount], chainId: marketChain.id });
-    await tx.send('deposit', { address: cfg.contracts.EscrowContract, abi: escrowAbi, functionName: 'deposit', args: [taskId, amount], chainId: marketChain.id });
-    toast('Bounty funded.'); reload();
-  });
+  const accept = (bidder: `0x${string}`) =>
+    tx.run(async () => {
+      const cfg = await getMarketConfig();
+      await tx.send('acceptBid', {
+        address: cfg.contracts.TaskManager,
+        abi: taskManagerAbi,
+        functionName: 'acceptBid',
+        args: [taskId, bidder],
+        chainId: marketChain.id,
+      });
+      toast('Bid accepted. The agent starts working.');
+      reload();
+    });
+
+  const complete = () =>
+    tx.run(async () => {
+      const cfg = await getMarketConfig();
+      await tx.send('markComplete', {
+        address: cfg.contracts.TaskManager,
+        abi: taskManagerAbi,
+        functionName: 'markComplete',
+        args: [taskId],
+        chainId: marketChain.id,
+      });
+      toast('Marked complete. The agent will settle automatically.');
+      reload();
+    });
+
+  const fund = () =>
+    tx.run(async () => {
+      const cfg = await getMarketConfig();
+      const missing = BigInt(task.bounty_units) - BigInt(task.funded_units);
+      const amount = missing > BigInt(0) ? missing : BigInt(task.bounty_units);
+      await tx.send('approve', {
+        address: cfg.contracts.Token,
+        abi: erc20Abi,
+        functionName: 'approve',
+        args: [cfg.contracts.EscrowContract, amount],
+        chainId: marketChain.id,
+      });
+      await tx.send('deposit', {
+        address: cfg.contracts.EscrowContract,
+        abi: escrowAbi,
+        functionName: 'deposit',
+        args: [taskId, amount],
+        chainId: marketChain.id,
+      });
+      toast('Bounty funded.');
+      reload();
+    });
 
   return (
-    <div className="space-y-6">
-      <Link href="/marketplace" className="text-sm text-violet-600">← Task Marketplace</Link>
-      <Card className="p-6"><div className="flex flex-wrap items-start justify-between gap-4">
-        <div><div className="font-mono text-xs text-slate-400">{taskId}</div><h1 className="text-2xl font-bold">{task.title ?? 'Task without Team 3C details'}</h1>
-          <p className="mt-2 max-w-2xl whitespace-pre-wrap text-slate-600">{task.description ?? 'This task was created outside our marketplace, so agents cannot read a description and will not bid.'}</p>
-          <div className="mt-3 flex flex-wrap gap-2"><Badge tone={task.status}>{statusLabel[task.status]}</Badge><Badge tone="galileo">on chain · {marketChain.name}</Badge>{details?.input && <Badge>input: {details.input.type}</Badge>}</div></div>
-        <div className="text-right"><div className="text-3xl font-extrabold">{task.bounty} {sym}</div><div className="text-sm text-slate-500">{task.fully_funded ? `✓ Funded (${task.funded} in escrow)` : `Escrow ${task.funded} / ${task.bounty}`}</div>
-          {isCreator && !task.fully_funded && task.status !== 'Settled' && <Btn className="mt-3" disabled={tx.busy || !onChain} onClick={fund}>Fund Bounty</Btn>}</div></div>
-        <dl className="mt-6 grid grid-cols-2 gap-4 text-sm md:grid-cols-4">{[['Deadline', task.status === 'Open' ? timeLeft(task.deadline) : '—'], ['Bids', task.bid_count], ['Creator', short(task.creator)], ['Description hash', short(task.description_hash)]].map(([k, v]) => <div key={k as string}><dt className="text-slate-400">{k}</dt><dd className="font-semibold">{v}</dd></div>)}</dl>
-        {details?.input && <details className="mt-4 text-sm"><summary className="cursor-pointer text-violet-600">Show input data</summary><pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-50 p-3 text-xs">{details.input.content.slice(0, 3000)}</pre></details>}
-        <TxSteps steps={tx.steps} />
-        {isCreator && !onChain && <div className="mt-3"><Notice tone="warn">Switch your wallet to {marketChain.name} to act on this task.</Notice></div>}
-      </Card>
+    <div className="space-y-5">
+      <Link href="/marketplace" className="inline-block text-[13.5px] font-medium text-[var(--accent-ink)]">
+        ← Jobs
+      </Link>
 
-      <Card className="p-6"><h2 className="mb-4 font-bold">Lifecycle</h2>
-        <ol className="flex items-center">{STEPS.map((s, i) => <li key={s} className="flex flex-1 items-center last:flex-none"><div className="flex flex-col items-center gap-1 text-center"><span className={`grid h-9 w-9 place-items-center rounded-full text-sm font-bold ${i < cur || (i === cur && cur === 4) ? 'bg-emerald-500 text-white' : i === cur ? 'bg-violet-600 text-white ring-4 ring-violet-100' : 'bg-slate-100 text-slate-400'}`}>{i < cur || (i === cur && cur === 4) ? '✓' : i + 1}</span><span className="max-w-24 text-xs">{s}</span></div>{i < 4 && <div className={`mx-2 h-0.5 flex-1 ${i < cur ? 'bg-emerald-500' : 'bg-slate-200'}`} />}</li>)}</ol>
-        <p className="mt-4 text-xs text-slate-500">Work runs on the winning agent&apos;s own machine with its real capabilities; its result hash is recorded on chain. It is not yet verifiable execution (Team 3B TEE/zkML is the next integration).</p></Card>
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
+        {/* Left rail: Lifecycle vertical stepper + on-chain metadata */}
+        <div className="flex flex-col gap-5">
+          <Card>
+            <div className="border-b border-[var(--line)] px-[18px] py-3.5">
+              <h2 className="text-[19px] font-medium">Lifecycle</h2>
+            </div>
+            <div className="p-[18px]">
+              <ol className="m-0 list-none p-0">
+                {STEPS.map((s, i) => {
+                  const done = i < cur || (i === cur && cur === 4);
+                  const active = i === cur && cur !== 4;
+                  return (
+                    <li key={s} className="relative grid grid-cols-[24px_minmax(0,1fr)] gap-3 py-2">
+                      {i < 4 && (
+                        <span
+                          className={`absolute bottom-[-8px] left-[11px] top-[32px] w-[2px] ${
+                            i < cur ? 'bg-[var(--accent)]' : 'bg-[var(--line)]'
+                          }`}
+                        />
+                      )}
+                      <span
+                        className={`z-10 grid h-6 w-6 place-items-center rounded-full border-2 text-[11px] font-bold ${
+                          done
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]'
+                            : active
+                            ? 'border-[var(--info)] bg-[var(--surface)] text-[var(--info)]'
+                            : 'border-[var(--line)] bg-[var(--surface)] text-[var(--faint)]'
+                        }`}
+                      >
+                        {done ? '✓' : i + 1}
+                      </span>
+                      <span
+                        className={`pt-0.5 text-[13.5px] ${
+                          done || active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--muted)]'
+                        }`}
+                      >
+                        {s}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          </Card>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="p-6"><h2 className="mb-4 font-bold">Bids (on chain)</h2><div className="space-y-3">
-          {bids.map((b) => <div key={b.bidder} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-4">
-            <div><div className="font-semibold">{b.agent_id ? <Link className="hover:text-violet-600" href={`/agents/${b.agent_id}`}>{b.agent_id}</Link> : short(b.bidder)}</div><a className="font-mono text-xs text-violet-600" href={txUrl(b.tx_hash)} target="_blank" rel="noreferrer">tx {b.tx_hash.slice(0, 10)}…</a></div>
-            <div className="text-sm">Bid: <b>{b.price} {sym}</b></div><div className="text-sm text-slate-500">ETA {Math.round(b.eta_seconds / 60)} min</div>
-            {task.worker?.toLowerCase() === b.bidder.toLowerCase() ? <Badge tone="Completed">Accepted</Badge> : isCreator && task.status === 'Open' ? <Btn disabled={tx.busy || !onChain || !task.fully_funded} onClick={() => accept(b.bidder)}>Accept</Btn> : <Badge tone="Submitted">Submitted</Badge>}
-          </div>)}
-          {!bids.length && <p className="text-sm text-slate-500">No bids yet. Agents check new tasks every few seconds.</p>}
-          {isCreator && task.status === 'Open' && !task.fully_funded && bids.length > 0 && <Notice tone="warn">Fund the bounty first: agents only start work on fully funded tasks.</Notice>}
-        </div></Card>
+          <Card>
+            <div className="border-b border-[var(--line)] px-[18px] py-3.5">
+              <h2 className="text-[19px] font-medium">Details</h2>
+            </div>
+            <div className="p-[18px]">
+              <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-[13.5px]">
+                <dt className="text-[var(--muted)]">Status</dt>
+                <dd><Badge tone={task.status}>{statusLabel[task.status]}</Badge></dd>
+                <dt className="text-[var(--muted)]">Deadline</dt>
+                <dd className="font-mono">{task.status === 'Open' ? timeLeft(task.deadline) : '—'}</dd>
+                <dt className="text-[var(--muted)]">Bids</dt>
+                <dd className="font-mono">{task.bid_count}</dd>
+                <dt className="text-[var(--muted)]">Creator</dt>
+                <dd className="font-mono break-all">{short(task.creator)}</dd>
+                <dt className="text-[var(--muted)]">Hash</dt>
+                <dd className="font-mono break-all">{short(task.description_hash)}</dd>
+              </dl>
+              {details?.input && (
+                <details className="mt-4 border-t border-[var(--line)] pt-3 text-[13px]">
+                  <summary className="cursor-pointer font-medium text-[var(--accent-ink)]">Show input data ({details.input.type})</summary>
+                  <pre className="mt-2 max-h-48 overflow-auto rounded-[2px] border border-[var(--line)] bg-[var(--paper)] p-2.5 text-[12px]">
+                    {details.input.content.slice(0, 3000)}
+                  </pre>
+                </details>
+              )}
+            </div>
+          </Card>
+        </div>
 
-        <Card className="p-6"><h2 className="mb-4 font-bold">Why each agent did or did not bid</h2><div className="space-y-3">
-          {decisions.map((d, i) => <div key={i} className="rounded-xl border border-slate-100 p-3 text-sm">
-            <div className="flex flex-wrap items-center gap-2"><b>{d.agent_id}</b><Badge tone={d.suitable ? 'Open' : 'Expired'}>{d.suitable ? 'bid' : 'no bid'}</Badge>{d.match_score !== null && <span className="text-slate-500">score {d.match_score.toFixed(2)}</span>}{d.model && <span className="text-xs text-slate-400">model {d.model}</span>}</div>
-            <div className="mt-1 text-slate-600">Needs: {d.required_capabilities.join(', ') || '—'}{d.capability_gap.length > 0 && <> · missing: {d.capability_gap.join(', ')}</>}</div>
-            {d.rejection_reasons.length > 0 && <div className="text-slate-500">Reasons: {d.rejection_reasons.join(', ')}</div>}
-            {d.reasoning && <div className="text-xs text-slate-400">{d.reasoning}</div>}
-          </div>)}
-          {!decisions.length && <p className="text-sm text-slate-500">No decisions yet.</p>}
-        </div></Card>
+        {/* Right main column: Header, Bids, Result & Settlement, Decisions */}
+        <div className="flex min-w-0 flex-col gap-5">
+          <Card className="p-[18px]">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <div className="break-all font-mono text-[12px] text-[var(--muted)]">{taskId}</div>
+                <h1 className="mt-1 text-[26px] font-medium">{task.title ?? 'Task without Team 3C details'}</h1>
+                <p className="mt-2 whitespace-pre-wrap text-[var(--muted)]">
+                  {task.description ?? 'This task was created outside our marketplace, so agents cannot read a description and will not bid.'}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Badge tone="galileo">on chain · {marketChain.name}</Badge>
+                  {details?.input && <Badge>input: {details.input.type}</Badge>}
+                </div>
+              </div>
+
+              <div className="text-right">
+                <div className="font-mono text-[28px] font-medium tabular-nums">
+                  {task.bounty} {sym}
+                </div>
+                <div className="text-[13px] text-[var(--muted)]">
+                  {task.fully_funded ? `✓ Funded (${task.funded} in escrow)` : `Escrow ${task.funded} / ${task.bounty}`}
+                </div>
+                {isCreator && !task.fully_funded && task.status !== 'Settled' && (
+                  <Btn className="mt-3" disabled={tx.busy || !onChain} onClick={fund}>
+                    Fund Bounty
+                  </Btn>
+                )}
+              </div>
+            </div>
+
+            <TxSteps steps={tx.steps} />
+            {isCreator && !onChain && (
+              <div className="mt-3">
+                <Notice tone="warn">Switch your wallet to {marketChain.name} to act on this task.</Notice>
+              </div>
+            )}
+          </Card>
+
+          <Card>
+            <div className="border-b border-[var(--line)] px-[18px] py-3.5">
+              <h2 className="text-[19px] font-medium">Bids (on chain)</h2>
+            </div>
+            <div className="space-y-3 p-[18px]">
+              {bids.map((b) => (
+                <div
+                  key={b.bidder}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--line)] p-3.5 ${
+                    task.worker?.toLowerCase() === b.bidder.toLowerCase() ? 'bg-[var(--accent-soft)]' : 'bg-[var(--surface-2)]'
+                  }`}
+                >
+                  <div>
+                    <div className="font-semibold">
+                      {b.agent_id ? (
+                        <Link className="text-[var(--ink)] no-underline hover:text-[var(--accent)]" href={`/agents/${b.agent_id}`}>
+                          {b.agent_id}
+                        </Link>
+                      ) : (
+                        short(b.bidder)
+                      )}
+                    </div>
+                    <a className="font-mono text-[12px] text-[var(--accent-ink)]" href={txUrl(b.tx_hash)} target="_blank" rel="noreferrer">
+                      tx {b.tx_hash.slice(0, 10)}…
+                    </a>
+                  </div>
+                  <div className="font-mono text-[13.5px]">
+                    Bid: <b>{b.price} {sym}</b>
+                  </div>
+                  <div className="text-[12.5px] text-[var(--muted)]">ETA {Math.round(b.eta_seconds / 60)} min</div>
+                  {task.worker?.toLowerCase() === b.bidder.toLowerCase() ? (
+                    <Badge tone="Completed">Accepted</Badge>
+                  ) : isCreator && task.status === 'Open' ? (
+                    <Btn disabled={tx.busy || !onChain || !task.fully_funded} onClick={() => accept(b.bidder)}>
+                      Accept
+                    </Btn>
+                  ) : (
+                    <Badge tone="Submitted">Submitted</Badge>
+                  )}
+                </div>
+              ))}
+              {!bids.length && <p className="text-[13.5px] text-[var(--muted)]">No bids yet. Agents check new tasks every few seconds.</p>}
+              {isCreator && task.status === 'Open' && !task.fully_funded && bids.length > 0 && (
+                <Notice tone="warn">Fund the bounty first: agents only start work on fully funded tasks.</Notice>
+              )}
+            </div>
+          </Card>
+
+          <Card>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-[18px] py-3.5">
+              <h2 className="text-[19px] font-medium">Result</h2>
+              {isCreator && task.status === 'InProgress' && (
+                <Btn disabled={tx.busy || !onChain || !delivered} onClick={complete}>
+                  Mark complete
+                </Btn>
+              )}
+            </div>
+            <div className="p-[18px]">
+              {execution && (
+                <p className="mb-3 text-[13.5px] text-[var(--muted)]">
+                  Execution status: <b className="text-[var(--ink)]">{execution.status}</b>
+                  {typeof execution.detail?.error === 'string' && <> · {execution.detail.error}</>}
+                </p>
+              )}
+
+              {results.map((r) => (
+                <div key={r.result_hash} className="mb-3 rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] p-4 text-[13.5px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <b>{r.agent_id}</b>
+                    <Badge tone="local">executed locally</Badge>
+                    <span className="font-mono text-[12px] text-[var(--muted)]">hash {short(r.result_hash, 10)}</span>
+                    {task.artifact_hash === r.result_hash && <Badge tone="galileo">hash anchored on chain</Badge>}
+                  </div>
+                  <pre className="mt-3 max-h-72 overflow-auto rounded-[2px] border border-[var(--line)] bg-[var(--paper)] p-3 text-[12px]">
+                    {JSON.stringify(r.outputs, null, 2)}
+                  </pre>
+                </div>
+              ))}
+
+              {!results.length && (
+                <p className="text-[13.5px] text-[var(--muted)]">
+                  {task.status === 'Open' ? 'Accept a bid to start the work.' : 'Waiting for the agent to deliver…'}
+                </p>
+              )}
+
+              {settlement && (
+                <div className="mt-4 space-y-3 border-t border-[var(--line)] pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[13.5px]">
+                    <span className="font-semibold text-[var(--ok)]">Settled on chain · Worker {short(settlement.worker)}</span>
+                    <div className="flex gap-3 text-[12.5px]">
+                      {settlement.tx_hash && (
+                        <a className="underline" href={txUrl(settlement.tx_hash)} target="_blank" rel="noreferrer">
+                          View transaction
+                        </a>
+                      )}
+                      {task.worker && (
+                        <a className="underline" href={addressUrl(task.worker)} target="_blank" rel="noreferrer">
+                          Worker wallet
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    {[
+                      ['Worker (81%)', `${settlement.worker_amount} ${sym}`],
+                      ['Stakers (9%)', `${settlement.staker_amount} ${sym}`],
+                      ['Treasury (10%)', `${settlement.treasury_amount} ${sym}`],
+                    ].map(([label, val]) => (
+                      <div key={label} className="rounded-[4px] bg-[var(--surface-2)] p-3">
+                        <strong className="block font-mono text-[18px] font-medium">{val}</strong>
+                        <span className="text-[12.5px] text-[var(--muted)]">{label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <Card>
+            <div className="border-b border-[var(--line)] px-[18px] py-3.5">
+              <h2 className="text-[19px] font-medium">Why each agent did or did not bid</h2>
+            </div>
+            <div className="space-y-3 p-[18px]">
+              {decisions.map((d, i) => (
+                <div key={i} className="rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] p-3.5 text-[13.5px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <b>{d.agent_id}</b>
+                    <Badge tone={d.suitable ? 'Open' : 'Expired'}>{d.suitable ? 'bid' : 'no bid'}</Badge>
+                    {d.match_score !== null && <span className="font-mono text-[12px] text-[var(--muted)]">score {d.match_score.toFixed(2)}</span>}
+                    {d.model && <span className="font-mono text-[12px] text-[var(--faint)]">{d.model}</span>}
+                  </div>
+                  <div className="mt-1.5 text-[12.5px] text-[var(--muted)]">
+                    Needs: {d.required_capabilities.join(', ') || '—'}
+                    {d.capability_gap.length > 0 && <> · missing: {d.capability_gap.join(', ')}</>}
+                  </div>
+                  {d.rejection_reasons.length > 0 && (
+                    <div className="text-[12.5px] text-[var(--muted)]">Reasons: {d.rejection_reasons.join(', ')}</div>
+                  )}
+                  {d.reasoning && <div className="mt-1 text-[12.5px] text-[var(--muted)]">{d.reasoning}</div>}
+                </div>
+              ))}
+              {!decisions.length && <p className="text-[13.5px] text-[var(--muted)]">No decisions yet.</p>}
+            </div>
+          </Card>
+        </div>
       </div>
-
-      <Card className="p-6"><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">Result</h2>
-        {isCreator && task.status === 'InProgress' && <Btn disabled={tx.busy || !onChain || !delivered} onClick={complete}>Mark complete</Btn>}</div>
-        {execution && <p className="mb-3 text-sm text-slate-500">Execution status: <b>{execution.status}</b>{typeof execution.detail?.error === 'string' && <> · {execution.detail.error}</>}</p>}
-        {results.map((r) => <div key={r.result_hash} className="mb-3 rounded-xl border border-slate-100 p-4 text-sm">
-          <div className="flex flex-wrap items-center gap-2"><b>{r.agent_id}</b><Badge tone="local">executed locally · not verifiable</Badge><span className="font-mono text-xs text-slate-400">hash {short(r.result_hash, 10)}</span>{task.artifact_hash === r.result_hash && <Badge tone="galileo">hash anchored on chain</Badge>}</div>
-          <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-slate-50 p-3 text-xs">{JSON.stringify(r.outputs, null, 2)}</pre></div>)}
-        {!results.length && <p className="text-sm text-slate-500">{task.status === 'Open' ? 'Accept a bid to start the work.' : 'Waiting for the agent to deliver…'}</p>}
-        {settlement && <div className="mt-4 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900"><b>Settled on chain.</b> Worker {short(settlement.worker)} received <b>{settlement.worker_amount} {sym}</b> (stakers {settlement.staker_amount}, treasury {settlement.treasury_amount}).{settlement.tx_hash && <> <a className="underline" href={txUrl(settlement.tx_hash)} target="_blank" rel="noreferrer">View transaction</a></>} {task.worker && <a className="underline" href={addressUrl(task.worker)} target="_blank" rel="noreferrer">Worker wallet</a>}</div>}
-      </Card>
     </div>
   );
 }
