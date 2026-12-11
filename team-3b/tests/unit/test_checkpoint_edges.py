@@ -3,6 +3,7 @@ from collections.abc import Awaitable
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import fakeredis as fakeredis_root
 import fakeredis.aioredis as fakeredis
 import pytest
 
@@ -101,7 +102,7 @@ async def test_timeout_error_branch_is_raised(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.asyncio
 async def test_redis_reconnects_after_client_close() -> None:
-    server = fakeredis.FakeServer()
+    server = fakeredis_root.FakeServer()
     redis_client = fakeredis.FakeRedis(server=server, decode_responses=False)
     try:
 

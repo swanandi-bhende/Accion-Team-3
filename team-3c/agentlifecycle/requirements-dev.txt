@@ -1,0 +1,10 @@
+# Development and test dependencies for agentlifecycle.
+# Install with: pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8.0,<10.0
+# Local in-process blockchain for tests (runs Team 3A's real contract code).
+# Installed WITHOUT the [py-evm] extra on purpose: that extra pulls
+# safe-pysha3, which needs a C++ compiler on Windows. Keccak hashing uses
+# pycryptodome (installed with web3) instead.
+eth-tester>=0.12.0b1,<0.15
+py-evm>=0.12.0b2,<0.13.0b1
